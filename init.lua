@@ -234,12 +234,22 @@ do
   vim.keymap.set('n', '<C-j>', '<C-w><C-j>', { desc = 'Move focus to the lower window' })
   vim.keymap.set('n', '<C-k>', '<C-w><C-k>', { desc = 'Move focus to the upper window' })
 
-  vim.keymap.set('t', '<C-h>', [[<C-\><C-n><C-w>h]])
-  vim.keymap.set('t', '<C-j>', [[<C-\><C-n><C-w>j]])
-  vim.keymap.set('t', '<C-k>', [[<C-\><C-n><C-w>k]])
-  vim.keymap.set('t', '<C-l>', [[<C-\><C-n><C-w>l]])
+  -- From terminal mode, switch windows and stay interactive if the target is also a terminal
+  local function term_wincmd(dir)
+    return function()
+      vim.cmd 'stopinsert'
+      vim.schedule(function()
+        vim.cmd('wincmd ' .. dir)
+        if vim.bo.buftype == 'terminal' then vim.cmd 'startinsert' end
+      end)
+    end
+  end
 
-  vim.keymap.set('t', '<C-w><C-w>', [[<C-\><C-n><C-w><C-w>]])
+  for _, d in ipairs { 'h', 'j', 'k', 'l', 'w' } do
+    vim.keymap.set('t', '<C-w>' .. d, term_wincmd(d), { desc = 'Switch window (keep terminal mode)' })
+    vim.keymap.set('t', '<C-w><C-' .. d .. '>', term_wincmd(d), { desc = 'Switch window (keep terminal mode)' })
+    if d ~= 'w' then vim.keymap.set('t', '<C-' .. d .. '>', term_wincmd(d), { desc = 'Switch window (keep terminal mode)' }) end
+  end
 
   -- NOTE: Some terminals have colliding keymaps or are not able to send distinct keycodes
   -- vim.keymap.set("n", "<C-S-h>", "<C-w>H", { desc = "Move window to the left" })
