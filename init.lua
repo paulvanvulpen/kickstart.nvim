@@ -849,13 +849,8 @@ do
   require('conform').setup {
     notify_on_error = false,
     format_on_save = function(bufnr)
-      -- You can specify filetypes to autoformat on save here:
-      local enabled_filetypes = {
-        -- lua = true,
-        -- python = true,
-        rust = true,
-      }
-      if enabled_filetypes[vim.bo[bufnr].filetype] then
+      -- Format on save only the filetypes that a language module (custom/languages) gave formatters.
+      if require('conform').formatters_by_ft[vim.bo[bufnr].filetype] then
         return { timeout_ms = 500 }
       else
         return nil
@@ -865,8 +860,8 @@ do
       lsp_format = 'fallback', -- Use external formatters if configured below, otherwise use LSP formatting. Set to `false` to disable LSP formatting entirely.
     },
     -- You can also specify external formatters in here.
+    -- custom/languages adds formatters per project language.
     formatters_by_ft = {
-      rust = { 'rustfmt' },
       -- Conform can also run multiple formatters sequentially
       -- python = { "isort", "black" },
       --
@@ -1058,30 +1053,39 @@ do
 end
 
 local function load_project_config()
+  local cwd = vim.fn.getcwd()
   -- 1. Get the base name of the current working directory (e.g., "c-compiler-in-rust")
-  local project_name = vim.fn.fnamemodify(vim.fn.getcwd(), ':t')
-  -- 2. Construct the absolute path to the custom project file
-  local project_config_path = vim.fn.stdpath('config') .. '/lua/custom/projects/' .. project_name .. '.lua'
+  local project_name = vim.fn.fnamemodify(cwd, ':t')
+  -- 2. Look for the project file. projects/private/ is git-ignored, for projects
+  --    that must not be named in this public repo.
+  local projects_dir = vim.fn.stdpath('config') .. '/lua/custom/projects/'
+  local project_config_path
+  for _, path in ipairs { projects_dir .. project_name .. '.lua', projects_dir .. 'private/' .. project_name .. '.lua' } do
+    if vim.fn.filereadable(path) == 1 then project_config_path = path end
+  end
 
   -- 3. If the file exists, execute it
-  if vim.fn.filereadable(project_config_path) == 1 then
-    -- using dofile() instead of require() so it re-evaluates fresh when 
+  if project_config_path then
+    -- using dofile() instead of require() so it re-evaluates fresh when
     -- switching back and forth between projects in the same Neovim session.
     require('fidget').notify("Loaded custom project: " .. project_name, vim.log.levels.INFO)
     dofile(project_config_path)
   else
     require('fidget').notify("No custom project defined for: " .. project_name, vim.log.levels.WARN)
   end
+
+  -- 4. Load language support for the marker files in the project root. A project
+  --    file can enable more languages with require('custom.languages').enable.
+  local languages = require 'custom.languages'
+  languages.enable(languages.detect(cwd))
 end
 
--- 4. Create an autocommand to run this automatically
-local project_loader_group = vim.api.nvim_create_augroup('ProjectLoader', { clear = true })
-
-vim.api.nvim_create_autocmd({ 'VimEnter', 'DirChanged' }, {
-  group = project_loader_group,
-  callback = function()
-    load_project_config()
-  end,
+-- 5. Run now, before Neovim opens the files from the command line, so that their
+--    FileType events see the language plugins and servers. Run again on :cd.
+load_project_config()
+vim.api.nvim_create_autocmd('DirChanged', {
+  group = vim.api.nvim_create_augroup('ProjectLoader', { clear = true }),
+  callback = load_project_config,
 })
 -- The line beneath this is called `modeline`. See `:help modeline`
 -- vim: ts=2 sts=2 sw=2 et

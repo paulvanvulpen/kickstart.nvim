@@ -12,3 +12,6 @@ spell/
 # nvim-pack-lock.json
 
 .DS_Store
+
+# Configs for projects that must not be named in this public repo.
+lua/custom/projects/private/
