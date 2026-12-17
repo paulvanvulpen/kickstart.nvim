@@ -1,11 +1,17 @@
--- Codemap in neovim: colours the line numbers of Endra code by how well you know each line,
--- and records what you studied without Claude.
+-- Codemap in neovim: a small dot directly left of each line number says how well you know
+-- that line of Endra code; it records what you studied without Claude. The line numbers keep
+-- their colour. The dots are in a 'statuscolumn' that this file sets: the normal signs
+-- (gitsigns, diagnostics), then the dot, then the line number.
+--
+--   • blue: seen once, below 15%     • yellow: 15% to 49%     • green: 50% or more
+--   ∘ orange: you wrote it and it lost points with time
+--   ⋄ purple: others changed it after you learned it
 --
 -- It sets itself up when it is loaded (lua/custom/plugins/init.lua loads every file here).
 -- It needs the codemap skill (~/.claude/skills/codemap, from the dev-setup repo); without its
 -- data it does nothing.
 --
---   :Codemap              toggle the colours
+--   :Codemap              toggle the dots
 --   :CodemapStudied       record a study of the function under the cursor
 --   :CodemapStudied!      record a study of the known lines of the file
 --   :CodemapExplain       why this file has its score, with its functions
@@ -22,8 +28,11 @@ local SCRIPT = vim.fn.expand("~/.claude/skills/codemap/codemap.py")
 local NS = vim.api.nvim_create_namespace("codemap")
 
 -- tokyonight-storm palette, as in the map and the stepper pages.
+local DOTS = { CodemapSeen = "•", CodemapKnown = "•", CodemapStrong = "•", CodemapRefresh = "∘",
+  CodemapChanged = "⋄" }
+
 local GROUPS = {
-  CodemapSeen = "#565f89",    -- traversed or approved, below 15%
+  CodemapSeen = "#7aa2f7",    -- traversed or approved, below 15%
   CodemapKnown = "#e0af68",   -- 15% to 49%
   CodemapStrong = "#9ece6a",  -- 50% or more
   CodemapRefresh = "#ff9e64", -- written, lost points to time, below 15%
@@ -34,10 +43,11 @@ M.enabled = true
 local data, data_mtime = nil, -1
 local roots = {} -- git root -> true when it is the Endra repo or one of its worktrees
 local maps = {} -- buffer -> {target line -> buffer line}
+local dot_of = {} -- buffer -> {extmark id -> highlight group}; the marks move with edits
 
 local function highlights()
   for name, colour in pairs(GROUPS) do
-    vim.api.nvim_set_hl(0, name, { fg = colour, bold = name ~= "CodemapSeen" })
+    vim.api.nvim_set_hl(0, name, { fg = colour })
   end
 end
 
@@ -109,7 +119,7 @@ end
 function M.refresh(buf)
   buf = buf or vim.api.nvim_get_current_buf()
   vim.api.nvim_buf_clear_namespace(buf, NS, 0, -1)
-  maps[buf] = nil
+  maps[buf], dot_of[buf] = nil, nil
   if not M.enabled then return end
   local entry = entryOf(buf)
   if not entry then return end
@@ -117,20 +127,22 @@ function M.refresh(buf)
   if vim.fn.filereadable(file) == 0 then return end
   local map = lineMap(table.concat(vim.fn.readfile(file, "b"), "\n"), buf)
   local count = vim.api.nvim_buf_line_count(buf)
+  local dots = {}
   local function mark(line, group)
     local at = map[line]
     if at and at <= count then
-      vim.api.nvim_buf_set_extmark(buf, NS, at - 1, 0, { number_hl_group = group, priority = 5 })
+      dots[vim.api.nvim_buf_set_extmark(buf, NS, at - 1, 0, {})] = group
     end
   end
+  local groups = {}
   for _, s in ipairs(entry.segments) do
-    local group = groupOf(s)
-    for line = s[1], s[2] do mark(line, group) end
+    for line = s[1], s[2] do groups[line] = groupOf(s) end
   end
-  for _, c in ipairs(entry.changed) do
-    for line = c[1], c[2] do mark(line, "CodemapChanged") end
+  for _, c in ipairs(entry.changed) do -- Also the new lines of others, which have no score.
+    for line = c[1], c[2] do groups[line] = "CodemapChanged" end
   end
-  maps[buf] = map
+  for line, group in pairs(groups) do mark(line, group) end
+  maps[buf], dot_of[buf] = map, dots
 end
 
 -- The innermost function around the cursor, as codemap knows it.
@@ -182,6 +194,7 @@ function M.studied(whole_file)
     for _, b in ipairs(vim.api.nvim_list_bufs()) do
       if vim.api.nvim_buf_is_loaded(b) then M.refresh(b) end
     end
+    pcall(vim.api.nvim__redraw, { statuscolumn = true })
   end)
 end
 
@@ -197,20 +210,52 @@ function M.explain()
   end)
 end
 
+-- The line number of the statuscolumn, with the dot of the line directly left of its digits.
+-- It looks like the built-in number column: right-aligned, LineNr, CursorLineNr on the cursor
+-- line, relative numbers when 'relativenumber' is set.
+function M.column()
+  local win = vim.g.statusline_winid or vim.api.nvim_get_current_win()
+  if not vim.api.nvim_win_is_valid(win) then return "" end
+  local wo = vim.wo[win]
+  if not wo.number and not wo.relativenumber then return "" end
+  local buf = vim.api.nvim_win_get_buf(win)
+  local width = math.max(wo.numberwidth - 1, #tostring(vim.api.nvim_buf_line_count(buf)))
+  if vim.v.virtnum ~= 0 then return string.rep(" ", width + 1) .. " " end
+  local current = vim.v.relnum == 0
+  local n = (wo.relativenumber and not (current and wo.number)) and vim.v.relnum or vim.v.lnum
+  local number_hl = (current and wo.cursorline) and "CursorLineNr" or "LineNr"
+  local dot = " "
+  local dots = dot_of[buf]
+  if dots and M.enabled then
+    local row = vim.v.lnum - 1
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, NS, { row, 0 }, { row, 0 }, {})) do
+      local group = dots[m[1]]
+      if group then dot = "%#" .. group .. "#" .. DOTS[group] break end
+    end
+  end
+  local digits = tostring(n)
+  return string.rep(" ", width - #digits) .. dot .. "%#" .. number_hl .. "#" .. digits .. " "
+end
+
 function M.setup()
   highlights()
+  _G.Codemap = M
+  -- The normal signs, then the line number with its dot.
+  vim.o.statuscolumn = "%s%{%v:lua.Codemap.column()%}"
+  local redraw = function() pcall(vim.api.nvim__redraw, { statuscolumn = true }) end
   local group = vim.api.nvim_create_augroup("codemap", { clear = true })
   vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = highlights })
   vim.api.nvim_create_autocmd({ "BufReadPost", "BufWritePost", "InsertLeave", "FocusGained" }, {
     group = group,
-    callback = function(ev) M.refresh(ev.buf) end,
+    callback = function(ev) M.refresh(ev.buf); redraw() end,
   })
   vim.api.nvim_create_user_command("Codemap", function()
     M.enabled = not M.enabled
     for _, b in ipairs(vim.api.nvim_list_bufs()) do
       if vim.api.nvim_buf_is_loaded(b) then M.refresh(b) end
     end
-  end, { desc = "Toggle the codemap colours on the line numbers" })
+    redraw()
+  end, { desc = "Toggle the codemap dots left of the line numbers" })
   vim.api.nvim_create_user_command("CodemapStudied", function(o) M.studied(o.bang) end,
     { bang = true, desc = "Record a study of the function under the cursor (! = the file)" })
   vim.api.nvim_create_user_command("CodemapExplain", M.explain,
